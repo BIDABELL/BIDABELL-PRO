@@ -698,24 +698,78 @@ async function logContact(row){
   try{const {data,error}=await SB.from("calls").insert(r).select().single();if(error)throw error;Object.assign(tmp,data)}
   catch(e){if(!CALLS_WARN){CALLS_WARN=true;toast("ما تسجلاتش (خاص جدول calls ف Supabase)")}}
   return tmp}
+/* message WhatsApp/SMS adapté automatiquement à l'état de la commande et du colis COLIX.
+   Avant confirmation : message seulement pour une nouvelle commande (Appel 1/2/3, pas de réponse… = on appelle, pas de message). */
+const MSG_SENT=new Set(["Nouveau Colis","Attente De Ramassage","Ramassé","Reçu","Expédié"]);
+const MSG_BACK=new Set(["Refusé","Demande de Retour","Retourné","Annulé"]);
+function msgKind(o){const ds=o.ds||"",cs=o.cs||"";
+  if(CANCEL.has(cs))return null;
+  if(ds==="Livré")return "livre";if(ds==="Mise en distribution")return "route";if(ds==="Pas de réponse")return "nrep";
+  if(ds==="Reporté")return "reporte";if(ds==="Programmé")return "programme";
+  if(MSG_BACK.has(ds))return "retour";if(MSG_SENT.has(ds)||(o.t&&cs==="Confirmé"))return "envoye";
+  if(cs==="Confirmé")return "confirme";if(!cs||cs==="Nouveau")return "nouveau";return null}
+const MSG_LABEL={nouveau:"جديدة",confirme:"تأكدات",envoye:"تصيفطات",route:"عند الليفرور",nrep:"ما كيجاوبش الليفرور",reporte:"تريبورتات",programme:"مبرمجة",retour:"رجعات",livre:"شكرا"};
+/* jour du report / de la programmation : date trouvée dans le dernier état COLIX correspondant */
+function cxPlanDay(o,re){const parse=x=>{x=String(x||"");let r=x.match(/(\d{4})-(\d{2})-(\d{2})/);if(r)return r[0];r=x.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/);return r?r[3]+"-"+pad(+r[2])+"-"+pad(+r[1]):""};
+  const h=(o.hist||[]).filter(m=>re.test(String(m.status||""))).sort((a,b)=>histDate(b).localeCompare(histDate(a)))[0];
+  const own=h?parse(histDate(h)):"",t=today();
+  const c=(h?cxFlat(h):[]).concat(cxFlat(o.cx||{})).map(([,v])=>parse(v)).filter(d=>d&&d!==own&&d>=t).sort();
+  return c[0]||""}
+function dayWords(d){if(!d)return "غدا إن شاء الله";const t=today();if(d===t)return "اليوم";if(d===shiftDays(t,1))return "غدا إن شاء الله";
+  return "نهار "+(+d.slice(8,10))+(d.slice(0,7)!==t.slice(0,7)?"/"+(+d.slice(5,7)):"")}
 function msgText(o){const first=String(o.n||"").trim().split(/\s+/)[0]||"";
-  return `السلام عليكم ${first}، معاك ${niceName(o.a&&o.a!=="LAHOUCINE"?o.a:myName())||"BIDABELL"} من BIDABELL 🙏 بخصوص الطلبية ديالك: ${o.pr||""}${(o.q||1)>1?" ×"+o.q:""} بـ ${nf.format(o.pz||0)} درهم${o.c?" ("+o.c+")":""}. واش نأكدو معاك باش نصيفطوها ليك؟`}
+  const prod=`${o.pr||""}${(o.q||1)>1?" ×"+o.q:""}`,prix=nf.format(o.pz||0),tr=o.t?` (رقم التتبع: ${o.t})`:"";
+  const hi=`السلام عليكم سي ${first}`;
+  switch(msgKind(o)){
+    case "nouveau":{const pu=(ST.products.find(x=>x.name===o.pr)||{}).url||"";
+      return `${hi}، درتي معانا واحد الكوموند ديال ${prod} فالسيت بـ ${prix} درهم، واش أنتيريسي نصيفطو ليك الكوموند؟${pu?"\n"+pu:""}`}
+    case "confirme":return `${hi}، شكرا! الكوموند ديالك (${prod} بـ ${prix} درهم) تأكدات ✅ وغادي تتصيفط ليك قريب. الليفرور غادي يعيط ليك، عافاك خلي التيليفون خدام.`;
+    case "envoye":return `${hi}، الكوموند ديالك (${prod}) تصيفطات مع COLIX 🚚${tr}. غادي توصلك فـ 24 حتى 72 ساعة إن شاء الله، والليفرور غادي يعيط ليك. المبلغ: ${prix} درهم.`;
+    case "route":return `${hi}، كيف الحال؟ عافاك الكوموند ديالك ديال ${prod} بـ ${prix} درهم راه عند الليفرور، خلي التيليفون خدام، راه غادي يتواصل معاك.`;
+    case "nrep":return `${hi}، عافاك راه الليفرور كيعيط ليك وما كتجاوبش. إلا كانت عندك شي نمرة أخرى خدامة، خليها لينا.`;
+    case "reporte":return `${hi}، عافاك الكوموند ديالك تريبورتات حتى ${dayWords(cxPlanDay(o,/report/i))}.`;
+    case "programme":return `${hi}، الله يجازيك بخير، راه الليفرور غادي يعيط ليك ${dayWords(cxPlanDay(o,/programm/i))}.`;
+    case "retour":return `${hi}، شفنا بلي الكوموند ديالك (${prod}) ما توصلتيش بيها. واش كاين شي مشكل؟ إلا مازال بغيتيها نقدرو نعاودو نصيفطوها ليك 🙏`;
+    case "livre":return `${hi}، شكرا بزاف على الثقة ديالك ❤️ إن شاء الله يعجبك ${o.pr||"المنتج"}. إلا عندك شي سؤال ولا شي مشكل، كتب لينا هنا.`;
+    default:return ""}}
 function contactSummary(id){const L=CALLS.filter(c=>c.order_id===id);if(!L.length)return "";
   const cl=L.filter(c=>c.kind==="call"),ans=cl.filter(c=>c.outcome==="جاوب").length,secs=cl.reduce((a,c)=>a+(+c.secs||0),0),
     wa=L.filter(c=>c.kind==="wa").length,sm=L.filter(c=>c.kind==="sms").length,last=L.map(c=>c.at).sort().pop();
   const tip=L.slice(0,12).map(c=>`${new Date(c.at).toLocaleString("fr-FR",{dateStyle:"short",timeStyle:"short"})} · ${c.confirmer} · ${c.kind==="call"?"📞 "+(c.outcome||"?")+(c.secs!=null?" "+mmss(c.secs):""):c.kind==="wa"?"💬 WhatsApp":"✉️ SMS"}`).join("\n");
   return `<small class="clog" title="${esc(tip)}">${cl.length?`📞 ${cl.length}${ans?` (${ans} جاوب)`:""} · ⏱ ${mmss(secs)}`:""}${wa?` · 💬 ${wa}`:""}${sm?` · ✉️ ${sm}`:""} · آخر ${new Date(last).toLocaleString("fr-FR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</small>`}
-function contactBar(o){const p=phone(o.p);if(p.length<9)return "";const t=encodeURIComponent(msgText(o)),w=waLink(p);
-  return `<span class="cbar"><a class="cb" href="tel:${p}" data-call="${esc(o.id)}">📞 عيط</a>${w?`<a class="cb wa" href="${w}?text=${t}" target="_blank" rel="noopener" data-msg="wa" data-mid="${esc(o.id)}">WhatsApp</a>`:""}<a class="cb" href="sms:${p}?&body=${t}" data-msg="sms" data-mid="${esc(o.id)}">SMS</a></span>${contactSummary(o.id)}`}
+function contactBar(o){const p=phone(o.p);if(p.length<9)return "";const k=msgKind(o),w=waLink(p);
+  const call=`<a class="cb" href="tel:${p}" data-call="${esc(o.id)}">📞 عيط</a>`;
+  if(!k)return `<span class="cbar">${call}</span>${contactSummary(o.id)}`;
+  const m=msgText(o),t=encodeURIComponent(m);
+  return `<span class="cbar">${call}${w?`<a class="cb wa" href="${w}?text=${t}" target="_blank" rel="noopener" data-msg="wa" data-mid="${esc(o.id)}" title="${esc(m)}">WhatsApp · ${MSG_LABEL[k]}</a>`:""}<a class="cb" href="sms:${p}?&body=${t}" data-msg="sms" data-mid="${esc(o.id)}" title="${esc(m)}">SMS</a></span>${contactSummary(o.id)}`}
 function rerenderAfterContact(){if(ISOWNER)route();else viewConfirmer()}
 function bindContacts(find){
   document.querySelectorAll("[data-call]").forEach(a=>a.onclick=e=>{e.stopPropagation();const o=find(a.dataset.call);if(!o)return;
+    if(isDesktop()){e.preventDefault();qrCall(o);return}
     PENDING_CALL={o,t0:Date.now(),hid:0,shown:false};
     setTimeout(()=>{if(PENDING_CALL&&!PENDING_CALL.hid&&!PENDING_CALL.shown)callDialog(null)},5000)});
   document.querySelectorAll("[data-msg]").forEach(a=>a.onclick=e=>{e.stopPropagation();const o=find(a.dataset.mid);if(!o)return;
     logContact({order_id:o.id,confirmer:o.a&&!ISOWNER?o.a:myName(),kind:a.dataset.msg,note:msgText(o),phone:phone(o.p)}).then(rerenderAfterContact)})}
 document.addEventListener("visibilitychange",()=>{const P=PENDING_CALL;if(!P||P.shown)return;
   if(document.visibilityState==="hidden"){P.hid=Date.now()}else if(P.hid){callDialog((Date.now()-P.hid)/1000)}});
+/* sur ordinateur, « عيط » affiche un QR code : on le scanne avec le téléphone et l'appel s'ouvre avec le numéro */
+function isDesktop(){return matchMedia("(pointer:fine)").matches&&!matchMedia("(pointer:coarse)").matches&&!/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)}
+let QRLIB=null;
+function loadQr(){return QRLIB||(QRLIB=new Promise((ok,ko)=>{if(window.qrcode)return ok();const sc=document.createElement("script");
+  sc.src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js";sc.onload=()=>ok();sc.onerror=()=>{QRLIB=null;ko(new Error("qr"))};document.head.appendChild(sc)}))}
+function qrCallOnly(o){qrCall(o,true)}
+async function qrCall(o,noLog){const p=phone(o.p),num="+212"+p.slice(1);
+  let box=$("callDlg");if(!box){box=document.createElement("div");box.id="callDlg";document.body.appendChild(box)}
+  box.innerHTML=`<div class="card" role="dialog" aria-label="عيط من التيليفون" style="text-align:center"><h2 style="margin:0 0 4px">📞 ${esc(o.n)}</h2>
+    <div class="sub">سكاني هاد الكود بالكاميرا ديال التيليفون، والاتصال كيتحل بالنمرة واجدة</div>
+    <div id="qrBox" style="display:flex;justify-content:center;margin:12px 0;min-height:200px;align-items:center">…</div>
+    <div class="num" style="font-size:1.4rem;font-weight:700;direction:ltr">${esc(p)}</div>
+    <div class="actions" style="margin-top:10px;justify-content:center">${noLog?"":`<button class="btn" type="button" id="qrDone">عيطت، سجل النتيجة</button>`}<button class="btn sec" type="button" id="qrX">سد</button></div></div>`;
+  box.hidden=false;
+  $("qrX").onclick=()=>{box.hidden=true};
+  if($("qrDone"))$("qrDone").onclick=()=>{PENDING_CALL={o,t0:Date.now(),hid:0,shown:false};callDialog(null)};
+  try{await loadQr();const q=qrcode(0,"M");q.addData("tel:"+num);q.make();$("qrBox").innerHTML=q.createSvgTag({cellSize:6,margin:2})}
+  catch(e){$("qrBox").textContent="ما قدرتش نصاوب الكود، عيط على النمرة اللي تحت"}}
 function callDialog(secs){const P=PENDING_CALL;if(!P||P.shown)return;P.shown=true;const o=P.o;
   let box=$("callDlg");if(!box){box=document.createElement("div");box.id="callDlg";document.body.appendChild(box)}
   const outs=[["جاوب","✅"],["ما جاوبش","📵"],["مشغول","⛔"],["مطفي","📴"],["نمرة غالطة","❌"]];
@@ -815,13 +869,15 @@ function viewYC(){
   <div class="card" style="padding:8px 12px">${list.length?`<div class="tw"><table><thead><tr><th>التاريخ</th><th>الكليان</th><th>المدينة</th><th>المنتوج</th><th class="r">الثمن</th><th></th></tr></thead><tbody>
   ${list.map(r=>{const o=ycOrder(r),d=r.data||{},dup=F.f==="new"&&dupOf(o),known=ST.products.some(p=>p.name===o.pr),cp=cityPill(o.c,`data-ycc="${esc(r.id)}"`);
     return `<tr><td class="num">${esc(o.d.slice(5))}</td>
-    <td><div class="who"><b>${esc(o.n)}</b><small class="num">${esc(phone(o.p))} ${waLink(o.p)?`<a class="wa" href="${waLink(o.p)}" target="_blank" rel="noopener">WhatsApp</a>`:""}</small>${dup?`<small class="pill p-warn">كاينة طلبية بنفس النمرة (${esc(dup.d.slice(5))})</small>`:""}${custBadge(CM,o.p)}</div></td>
+    <td><div class="who"><b>${esc(o.n)}</b><small class="num">${esc(phone(o.p))}</small>${(()=>{const ph=phone(o.p);if(ph.length<9)return "";const w=waLink(ph),m=F.f==="new"?msgText({...o,cs:"Nouveau"}):"";
+      return `<span class="cbar"><a class="cb" href="tel:${ph}" data-yccall="${esc(r.id)}">📞 عيط</a>${w?`<a class="cb wa" href="${w}${m?"?text="+encodeURIComponent(m):""}" target="_blank" rel="noopener" title="${esc(m)}">WhatsApp${m?" · جديدة":""}</a>`:""}</span>`})()}${dup?`<small class="pill p-warn">كاينة طلبية بنفس النمرة (${esc(dup.d.slice(5))})</small>`:""}${custBadge(CM,o.p)}</div></td>
     <td>${esc(o.c)}${cp}<div class="note">${esc(o.ad)}</div></td>
     <td><div class="pcell">${prodImg(o.pr,d)}<div>${esc(o.pr)}${o.q>1?" ×"+o.q:""}${known?"":' <span class="pill p-bad">ما عرفتوش</span>'}<div class="note">${esc([d.product,d.variant].filter(Boolean).join(" · "))}</div></div></div></td>
     <td class="r num">${nf.format(o.pz)}</td>
     <td style="white-space:nowrap">${F.f==="new"?`<button class="btn" data-ycok="${esc(r.id)}" style="padding:5px 12px">✓ Confirmé</button> <button class="btn sec" data-ycx="${esc(r.id)}" style="padding:5px 10px">${UI.ycArm===r.id?"متأكد؟":"✗"}</button>`:`<button class="btn sec" data-ycback="${esc(r.id)}" style="padding:5px 10px">رجعها للجداد</button>`}</td></tr>`}).join("")}
   </tbody></table></div>`:`<p class="empty">${F.f==="new"?"ما كاين حتى طلبية جديدة من YouCan.":"ما كاين والو هنا."}</p>`}</div>`;
   $("ycA").onchange=e=>{F.a=e.target.value};
+  document.querySelectorAll("[data-yccall]").forEach(x=>x.onclick=e=>{if(!isDesktop())return;e.preventDefault();const r=YC.find(y=>y.id===x.dataset.yccall);if(r)qrCallOnly(ycOrder(r))});
   document.querySelectorAll("[data-ycf]").forEach(b=>b.onclick=()=>{F.f=b.dataset.ycf;viewYC()});
   document.querySelectorAll("[data-ycc]").forEach(b=>b.onclick=async()=>{const r=YC.find(x=>x.id===b.dataset.ycc);if(!r)return;r.data={...(r.data||{}),city:b.dataset.city};viewYC();
     const {error}=await SB.from("yc_inbox").update({data:r.data,updated_at:new Date().toISOString()}).eq("id",r.id);toast(error?failMsg(error):"✅ تصلحات المدينة: "+b.dataset.city)});
@@ -1775,8 +1831,8 @@ function viewSettings(){
   <div class="head"><div><h1>الإعدادات</h1><div class="sub">هاد الأرقام هي اللي كيتحسب بيها الربح</div></div></div>
   <form class="card" id="sform" autocomplete="off">
     <h2>المنتوجات</h2>
-    <div class="tw"><table><thead><tr><th>التصويرة</th><th>السمية</th><th>ثمن الشرا</th><th>ثمن البيع</th><th>التغليف</th><th></th></tr></thead><tbody>
-    ${ST.products.map((p,i)=>`<tr style="${p.off?"opacity:.5":""}"><td><label style="cursor:pointer;display:inline-flex;flex-direction:column;align-items:center;gap:2px" title="بدل التصويرة">${prodImg(p.name)}<small style="font-size:.7rem;color:var(--info)">${p.img?"بدل":"زيد"}</small><input type="file" accept="image/*" data-pimg="${i}" hidden></label>${p.img?` <button type="button" class="btn sec" data-pimgx="${i}" style="padding:2px 6px;font-size:.7rem" aria-label="حيد التصويرة">✗</button>`:""}</td><td><input class="inp" id="pn${i}" value="${esc(p.name)}" style="min-width:170px" aria-label="السمية"></td><td><input class="inp num" id="pc${i}" value="${p.cost}" style="width:80px" aria-label="ثمن الشرا"></td><td><input class="inp num" id="pp${i}" value="${p.price}" style="width:80px" aria-label="ثمن البيع"></td><td><input class="inp num" id="pk${i}" value="${p.pack}" style="width:60px" aria-label="التغليف"></td><td><button type="button" class="btn sec" data-rmp="${i}" style="padding:4px 10px">${p.off?"رجع":(UI.rmArm==="p"+i?"متأكد؟":"وقف")}</button></td></tr>`).join("")}
+    <div class="tw"><table><thead><tr><th>التصويرة</th><th>السمية</th><th>ثمن الشرا</th><th>ثمن البيع</th><th>التغليف</th><th>رابط المنتج فالسيت (كيبان بالتصويرة فواتساب)</th><th></th></tr></thead><tbody>
+    ${ST.products.map((p,i)=>`<tr style="${p.off?"opacity:.5":""}"><td><label style="cursor:pointer;display:inline-flex;flex-direction:column;align-items:center;gap:2px" title="بدل التصويرة">${prodImg(p.name)}<small style="font-size:.7rem;color:var(--info)">${p.img?"بدل":"زيد"}</small><input type="file" accept="image/*" data-pimg="${i}" hidden></label>${p.img?` <button type="button" class="btn sec" data-pimgx="${i}" style="padding:2px 6px;font-size:.7rem" aria-label="حيد التصويرة">✗</button>`:""}</td><td><input class="inp" id="pn${i}" value="${esc(p.name)}" style="min-width:170px" aria-label="السمية"></td><td><input class="inp num" id="pc${i}" value="${p.cost}" style="width:80px" aria-label="ثمن الشرا"></td><td><input class="inp num" id="pp${i}" value="${p.price}" style="width:80px" aria-label="ثمن البيع"></td><td><input class="inp num" id="pk${i}" value="${p.pack}" style="width:60px" aria-label="التغليف"></td><td><input class="inp" id="pu${i}" value="${esc(p.url||"")}" placeholder="https://bidabell.store/…" dir="ltr" style="min-width:200px" aria-label="رابط المنتج"></td><td><button type="button" class="btn sec" data-rmp="${i}" style="padding:4px 10px">${p.off?"رجع":(UI.rmArm==="p"+i?"متأكد؟":"وقف")}</button></td></tr>`).join("")}
     </tbody></table></div>
     <div><button type="button" class="btn sec" id="addP">+ منتوج جديد</button></div>
     <h2>المؤكدات</h2>
@@ -1818,7 +1874,7 @@ function viewSettings(){
   if($("cityShow"))$("cityShow").onclick=()=>{UI.showCities=!UI.showCities;viewSettings()};
   const collect=()=>{
     const n=x=>{const f=parseFloat(String(x).replace(",","."));return isFinite(f)?f:0};
-    ST.products=ST.products.map((p,i)=>({...p,name:$("pn"+i).value.trim()||p.name,cost:n($("pc"+i).value),price:n($("pp"+i).value),pack:n($("pk"+i).value)}));
+    ST.products=ST.products.map((p,i)=>({...p,name:$("pn"+i).value.trim()||p.name,cost:n($("pc"+i).value),price:n($("pp"+i).value),pack:n($("pk"+i).value),url:/^https:\/\//.test($("pu"+i).value.trim())?$("pu"+i).value.trim():""}));
     ST.confirmers=ST.confirmers.map((c,i)=>({...c,name:$("cn"+i).value.trim().toUpperCase()||c.name,fee:n($("cf"+i).value)}));
     ST.delivFee=n($("sDf").value);ST.returnFee=n($("sRf").value);ST.rate=n($("sRate").value)||9.33;ST.lowStock=n($("sLow").value)||15;
   };
